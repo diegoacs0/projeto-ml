@@ -1,0 +1,1240 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carro 3D · gestos</title>
+<!--
+  Demo do carro em 3D: visão do motorista em primeira pessoa, com as duas mãos da pessoa (MediaPipe) desenhadas
+  dentro do carro e a central multimídia comandada pelos gestos do modelo (demo/player.py).
+  - Os gestos chegam como no painel antigo (painel_carro.html): /eventos, ou pela apresentação (?embutido=1).
+  - As mãos 3D vêm do quadro sem espelhar que o servidor publica em /video_cru (a webcam é dele).
+  - O desenho das mãos e as convenções do MediaPipe são os de demo/hand3d.html (não "consertar").
+-->
+<style>
+  :root { --acento: #4fb3ff; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f14; color: #e8eef2; font: 15px system-ui, "Segoe UI", sans-serif; }
+  #cena { position: fixed; inset: 0; cursor: grab; }
+  #cena:active { cursor: grabbing; }
+  .caixa { position: fixed; background: rgba(10, 14, 19, .72); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; backdrop-filter: blur(6px); }
+  #estado { left: 14px; top: 14px; padding: 10px 14px; min-width: 250px; }
+  #estado .linha { display: flex; align-items: center; gap: 8px; }
+  #ponto { width: 9px; height: 9px; border-radius: 50%; background: #e05555; }
+  #ponto.ok { background: #3ad07a; box-shadow: 0 0 8px #3ad07a; }
+  #gesto { font-size: 20px; font-weight: 700; margin-top: 6px; }
+  #gesto.comando { color: var(--acento); }
+  #barra { height: 5px; border-radius: 3px; background: rgba(255,255,255,.12); margin-top: 6px; overflow: hidden; }
+  #barra i { display: block; height: 100%; width: 0; background: var(--acento); transition: width .15s; }
+  #info { font-size: 12px; opacity: .7; margin-top: 6px; }
+  #pontosInfo { font-size: 13px; margin-top: 6px; color: #b9c6d2; }
+  #registro { font-size: 13px; margin-top: 4px; color: #b9c6d2; }
+  #registro b.sim { color: #3ad07a; } #registro b.nao { color: #ff8a65; }
+  #pontosInfo b { color: #7dd3a6; }
+  #mini { right: 14px; top: 14px; width: 240px; overflow: hidden; padding: 0; }
+  #mini img, #mini canvas { display: block; width: 100%; transform: scaleX(-1); }
+  #mini canvas { position: absolute; inset: 0; height: 100%; }
+  #mini .rot { position: absolute; left: 8px; bottom: 6px; font-size: 11px; opacity: .8; transform: none; }
+  #legenda { left: 14px; bottom: 14px; padding: 10px 14px; font-size: 13px; line-height: 1.6; max-width: 340px; }
+  #legenda h4 { margin: 0 0 4px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+  #legenda b { color: var(--acento); font-weight: 600; }
+  #aviso { left: 50%; bottom: 12%; transform: translate(-50%, 20px); padding: 12px 22px; font-size: 22px; font-weight: 700; opacity: 0; transition: .25s; pointer-events: none; }
+  #aviso.ver { opacity: 1; transform: translate(-50%, 0); }
+  #dicas { right: 14px; bottom: 14px; padding: 8px 12px; font-size: 12px; opacity: .75; line-height: 1.5; }
+  #janela { left: 50%; top: 14px; transform: translateX(-50%); padding: 10px 18px; text-align: center; min-width: 300px; }
+  #janela .titulo { font-size: 18px; font-weight: 700; }
+  #janela .sub { font-size: 12px; opacity: .75; margin-top: 2px; }
+  #janela .tempo { height: 6px; border-radius: 3px; background: rgba(255,255,255,.12); margin-top: 8px; overflow: hidden; }
+  #janela .tempo i { display: block; height: 100%; width: 0; background: #3ad07a; }
+  #janela.aberta { border-color: #3ad07a; box-shadow: 0 0 24px rgba(58,208,122,.45); }
+  #janela.aberta .titulo { color: #3ad07a; }
+  #borda { position: fixed; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 6px rgba(58,208,122,.55); opacity: 0; transition: opacity .2s; }
+  #borda.ver { opacity: 1; }
+  #entrar { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 18px 34px; font-size: 20px; font-weight: 700;
+            border: 0; border-radius: 14px; background: var(--acento); color: #04121f; cursor: pointer; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+  #entrar small { display: block; font-size: 13px; font-weight: 500; margin-top: 4px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="cena"></div>
+<div id="estado" class="caixa">
+  <div class="linha"><span id="ponto"></span><span id="conexao">Conectando aos gestos…</span></div>
+  <div id="gesto">—</div>
+  <div id="barra"><i id="confianca"></i></div>
+  <div id="pontosInfo">pontos da mão: aguardando o servidor…</div>
+  <div id="registro">último comando do servidor: —</div>
+  <div id="info">mãos: <span id="nMaos">0</span> · comandos: <span id="nComandos">0</span> · <span id="nMs">—</span> ms por análise</div>
+</div>
+<div id="mini" class="caixa"><img id="stream" alt=""><canvas id="sobre"></canvas><span class="rot">câmera (espelhada)</span></div>
+<div id="legenda" class="caixa"></div>
+<div id="janela" class="caixa"><div class="titulo" id="janelaTitulo">Faça 👌 para ativar</div><div class="sub" id="janelaSub">fora da janela, os gestos não fazem nada</div><div class="tempo"><i id="janelaTempo"></i></div></div>
+<div id="borda"></div>
+<div id="aviso" class="caixa"></div>
+<div id="dicas" class="caixa">Arraste: olhar em volta · duplo clique: olhar para a frente<br>[ ]: campo de visão da câmera · teclado: O (abre a janela) ← → ↑ ↓ espaço 1 2 4 M E</div>
+<button id="entrar">Entrar no carro<small>liga o som e a música</small></button>
+
+<script type="module">
+import * as THREE from "three";
+import { criarMao, atualizarMao } from "/demo/mao_modelo.js";
+import { Sky } from "three/addons/objects/Sky.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const $ = id => document.getElementById(id);
+const EMBUTIDO = new URLSearchParams(location.search).has("embutido");
+
+// ======================================================================
+// Cena: unidades em metros. O motorista olha para -Z, +X é a direita, +Y é para cima.
+// ======================================================================
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));   // limite: o notebook esquenta com a GPU no máximo
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.62;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+$("cena").appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const COR_CEU = new THREE.Color(0xc4d4e3);   // horizonte: névoa da mesma cor, para o fundo sumir no céu
+scene.fog = new THREE.Fog(COR_CEU, 80, 520);
+
+const OLHO = new THREE.Vector3(0, 1.19, 0.05);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.02, 1200);
+camera.position.copy(OLHO);
+let guinada = 0, arfagem = -0.10;   // para onde o motorista olha (arrastar com o mouse)
+function apontarCamera() {
+  camera.rotation.set(0, 0, 0, "YXZ");
+  camera.rotation.y = guinada; camera.rotation.x = arfagem;
+}
+// ?olhar=guinada,arfagem (radianos) começa olhando para outro lado; útil para conferir a cabine em capturas
+{ const o = new URLSearchParams(location.search).get("olhar"); if (o) { const [g, a] = o.split(",").map(Number); if (isFinite(g)) guinada = g; if (isFinite(a)) arfagem = a; } }
+apontarCamera();
+addEventListener("resize", () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+let arrastando = null;
+renderer.domElement.addEventListener("pointerdown", e => { arrastando = { x: e.clientX, y: e.clientY, g: guinada, a: arfagem }; });
+addEventListener("pointerup", () => { arrastando = null; });
+addEventListener("pointermove", e => {
+  if (!arrastando) return;
+  guinada = THREE.MathUtils.clamp(arrastando.g - (e.clientX - arrastando.x) * 0.004, -1.2, 1.2);
+  arfagem = THREE.MathUtils.clamp(arrastando.a - (e.clientY - arrastando.y) * 0.004, -0.6, 0.35);
+  apontarCamera();
+});
+renderer.domElement.addEventListener("dblclick", () => { guinada = 0; arfagem = -0.10; apontarCamera(); });
+
+// ---- céu físico (Sky) e reflexos a partir dele ----
+const SOL_DIR = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - 32), THREE.MathUtils.degToRad(200));
+function fazerCeu() {
+  const s = new Sky(); s.scale.setScalar(900);
+  const u = s.material.uniforms;
+  u.turbidity.value = 5.5; u.rayleigh.value = 1.4; u.mieCoefficient.value = 0.004; u.mieDirectionalG.value = 0.82;
+  u.sunPosition.value.copy(SOL_DIR);
+  return s;
+}
+scene.add(fazerCeu());
+const pmrem = new THREE.PMREMGenerator(renderer);
+const cenaAmbiente = new THREE.Scene(); cenaAmbiente.add(fazerCeu());
+scene.environment = pmrem.fromScene(cenaAmbiente).texture;
+
+// ---- luz ----
+const sol = new THREE.DirectionalLight(0xfff0dc, 3.2);
+sol.position.copy(SOL_DIR).multiplyScalar(8).add(new THREE.Vector3(0, 0.9, -0.5));
+sol.target.position.set(0, 0.9, -0.5);
+sol.castShadow = true;
+sol.shadow.mapSize.set(2048, 2048);
+Object.assign(sol.shadow.camera, { left: -1.3, right: 1.3, top: 1.3, bottom: -1.3, near: 1, far: 16 });
+sol.shadow.bias = -0.0003; sol.shadow.normalBias = 0.01; sol.shadow.radius = 3;
+scene.add(sol, sol.target);
+scene.add(new THREE.HemisphereLight(0xcfe0f5, 0x55603f, 0.55));
+
+// ---- texturas desenhadas em canvas (sem baixar arquivos) ----
+function texturaCanvas(w, h, desenhar, repX = 1, repY = 1) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  desenhar(c.getContext("2d"), w, h);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repX, repY);
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy(); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function ruido(g, w, h, n, cores, tamanho = 2) {
+  for (let i = 0; i < n; i++) { g.fillStyle = cores[(Math.random() * cores.length) | 0]; g.fillRect(Math.random() * w, Math.random() * h, tamanho, tamanho); }
+}
+
+// ======================================================================
+// Mundo lá fora: grama, estrada com faixas, defensas, postes, árvores, carros e morros
+// ======================================================================
+const mundo = new THREE.Group(); scene.add(mundo);
+const texGrama = texturaCanvas(512, 512, (g, w, h) => {
+  g.fillStyle = "#5d7a43"; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 60; i++) { g.fillStyle = `rgba(${Math.random() < .5 ? "70,96,48" : "112,134,74"},.35)`; g.beginPath(); g.ellipse(Math.random() * w, Math.random() * h, 20 + Math.random() * 60, 10 + Math.random() * 40, Math.random() * 3, 0, 7); g.fill(); }
+  ruido(g, w, h, 9000, ["#4f6b39", "#6b8a4c", "#7d9a58", "#58733f", "#8a9d5e"], 2);
+}, 260, 260);
+const chao = new THREE.Mesh(new THREE.PlaneGeometry(1600, 1600), new THREE.MeshStandardMaterial({ map: texGrama, roughness: 1 }));
+chao.rotation.x = -Math.PI / 2; chao.position.y = -0.03; chao.receiveShadow = false; mundo.add(chao);
+
+const CENTRO_ESTRADA = -1.9;   // o carro anda na faixa da direita
+// asfalto: grão fino, faixa central amarela tracejada e bordas brancas contínuas (1 ladrilho = 16 m de estrada)
+const texEstrada = texturaCanvas(512, 1024, (g, w, h) => {
+  g.fillStyle = "#3a3c3f"; g.fillRect(0, 0, w, h);
+  ruido(g, w, h, 26000, ["#333538", "#45474a", "#2c2e31", "#4c4e51", "#3f4144"], 2);
+  for (let i = 0; i < 6; i++) { g.fillStyle = "rgba(20,20,22,.18)"; g.fillRect(150 + Math.random() * 40, 0, 26, h); g.fillRect(320 + Math.random() * 40, 0, 26, h); }   // marcas de pneu
+  g.fillStyle = "#e8e6df"; g.fillRect(14, 0, 9, h); g.fillRect(w - 23, 0, 9, h);    // bordas
+  g.fillStyle = "#e3b83c"; g.fillRect(w / 2 - 5, 0, 10, h * 0.28);                 // faixa central tracejada
+}, 1, 1000 / 16);
+const estrada = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 1000), new THREE.MeshStandardMaterial({ map: texEstrada, roughness: .9, metalness: 0 }));
+estrada.rotation.x = -Math.PI / 2; estrada.position.set(CENTRO_ESTRADA, 0, -480); mundo.add(estrada);
+const texCascalho = texturaCanvas(256, 256, (g, w, h) => { g.fillStyle = "#8c8576"; g.fillRect(0, 0, w, h); ruido(g, w, h, 5000, ["#7d7668", "#9a9384", "#6f695d", "#a8a191"], 2); }, 4, 200);
+for (const lado of [-1, 1]) {
+  const ac = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1000), new THREE.MeshStandardMaterial({ map: texCascalho, roughness: 1 }));
+  ac.rotation.x = -Math.PI / 2; ac.position.set(CENTRO_ESTRADA + lado * 5.3, -0.01, -480); mundo.add(ac);
+}
+
+// Objetos que se repetem ao longo da estrada: cada grupo anda e "volta" a cada `periodo` metros (um único desenho por grupo)
+const periodicos = [];
+function grupoPeriodico(periodo, partes) {
+  const geos = new Map();   // material -> [geometrias]
+  for (let z = 0; z > -520; z -= periodo) for (const [geo, mat, x, y] of partes) {
+    const gg = geo.clone(); gg.translate(x, y, z);
+    if (!geos.has(mat)) geos.set(mat, []);
+    geos.get(mat).push(gg);
+  }
+  const g = new THREE.Group();
+  for (const [mat, lista] of geos) g.add(new THREE.Mesh(mergeGeometries(lista), mat));
+  mundo.add(g); periodicos.push({ g, periodo });
+  return g;
+}
+const matMetal = new THREE.MeshStandardMaterial({ color: 0xb9c0c7, roughness: .35, metalness: .85 });
+const matBranco = new THREE.MeshStandardMaterial({ color: 0xe6e8ea, roughness: .55 });
+const matRefletor = new THREE.MeshStandardMaterial({ color: 0xe8a33a, emissive: 0x3a2200, roughness: .4 });
+const matPosteLuz = new THREE.MeshStandardMaterial({ color: 0x8d949b, roughness: .5, metalness: .7 });
+// defensa metálica do lado direito: lâmina contínua + postes a cada 4 m
+const xDefensa = CENTRO_ESTRADA + 4.75;
+const lamina = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.32, 1000), matMetal);
+lamina.position.set(xDefensa, 0.62, -480); mundo.add(lamina);
+grupoPeriodico(4, [[new THREE.BoxGeometry(0.1, 0.72, 0.1), matPosteLuz, xDefensa + 0.06, 0.36]]);
+// balizadores brancos do lado esquerdo a cada 16 m
+grupoPeriodico(16, [[new THREE.BoxGeometry(0.1, 0.9, 0.1), matBranco, CENTRO_ESTRADA - 4.85, 0.45],
+                    [new THREE.BoxGeometry(0.105, 0.14, 0.03), matRefletor, CENTRO_ESTRADA - 4.85, 0.74]]);
+// postes de iluminação a cada 48 m, do lado direito
+const braco = new THREE.BoxGeometry(1.6, 0.06, 0.06); braco.translate(-0.8, 0, 0);
+grupoPeriodico(48, [[new THREE.CylinderGeometry(0.07, 0.11, 8, 10), matPosteLuz, xDefensa + 0.9, 4],
+                    [braco, matPosteLuz, xDefensa + 0.9, 7.95],
+                    [new THREE.BoxGeometry(0.45, 0.08, 0.2), matBranco, xDefensa - 0.6, 7.9]]);
+
+// árvores: modelos com cores nos vértices (um desenho por árvore), copas em camadas e irregulares
+const COMPRIMENTO = 420;  // trecho em que as árvores se repetem
+const objetos = [];
+function repetir(obj) { objetos.push(obj); mundo.add(obj); }
+function pintar(geo, cor) {
+  const n = geo.attributes.position.count, c = new Float32Array(n * 3), col = new THREE.Color(cor);
+  for (let i = 0; i < n; i++) { const v = 0.88 + Math.random() * 0.2; c[i * 3] = col.r * v; c[i * 3 + 1] = col.g * v; c[i * 3 + 2] = col.b * v; }
+  geo.setAttribute("color", new THREE.BufferAttribute(c, 3)); return geo;
+}
+function irregular(geo, amp) {   // desloca vértices iguais do mesmo jeito (sem rachaduras)
+  const p = geo.attributes.position, mapa = new Map();
+  for (let i = 0; i < p.count; i++) {
+    const k = `${p.getX(i).toFixed(3)},${p.getY(i).toFixed(3)},${p.getZ(i).toFixed(3)}`;
+    if (!mapa.has(k)) mapa.set(k, [(Math.random() - .5) * amp, (Math.random() - .5) * amp, (Math.random() - .5) * amp]);
+    const d = mapa.get(k); p.setXYZ(i, p.getX(i) + d[0], p.getY(i) + d[1], p.getZ(i) + d[2]);
+  }
+  geo.computeVertexNormals(); return geo;
+}
+const VERDES = [0x2f5d2c, 0x3b6b32, 0x46783a, 0x2a5230, 0x557f3f, 0x3e6436];
+function modeloArvore(tipo, verde) {
+  const partes = [pintar(new THREE.CylinderGeometry(0.1, 0.17, 2.2, 7).translate(0, 1.1, 0).toNonIndexed(), 0x5a4330)];
+  if (tipo === 0) {   // conífera: três cones
+    [[1.7, 2.4, 2.4], [1.35, 2.1, 3.5], [0.9, 1.8, 4.6]].forEach(([r, h, y]) =>
+      partes.push(pintar(irregular(new THREE.ConeGeometry(r, h, 9, 2).translate(0, y, 0).toNonIndexed(), 0.18), verde)));
+  } else {            // folhosa: várias bolas de folhas
+    [[0, 3.4, 0, 1.6], [0.9, 3.0, 0.3, 1.2], [-0.8, 3.1, -0.2, 1.25], [0.2, 4.2, -0.3, 1.15]].forEach(([x, y, z, r]) =>
+      partes.push(pintar(irregular(new THREE.IcosahedronGeometry(r, 1).translate(x, y, z), 0.25 * r), verde)));
+  }
+  return mergeGeometries(partes);
+}
+const matArvore = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .92, flatShading: true });
+const modelos = [];
+for (let i = 0; i < 8; i++) modelos.push(modeloArvore(i % 2, VERDES[i % VERDES.length]));
+for (let i = 0; i < 64; i++) {
+  const arv = new THREE.Mesh(modelos[i % modelos.length], matArvore);
+  arv.scale.setScalar(0.75 + Math.random() * 0.8); arv.rotation.y = Math.random() * 6.3;
+  const lado = Math.random() < 0.5 ? -1 : 1;
+  arv.position.set(CENTRO_ESTRADA + lado * (9.5 + Math.random() * 34), 0, -Math.random() * COMPRIMENTO);
+  repetir(arv);
+}
+// carros: carroceria arredondada, vidros escuros, lanternas
+function fazerCarro(cor) {
+  const g = new THREE.Group();
+  const lata = new THREE.MeshPhysicalMaterial({ color: cor, roughness: .35, metalness: .55, clearcoat: 1, clearcoatRoughness: .1 });
+  const vidroC = new THREE.MeshStandardMaterial({ color: 0x141c25, roughness: .1, metalness: .5 });
+  const corpo = new THREE.Mesh(new RoundedBoxGeometry(1.8, 0.62, 4.2, 4, 0.14), lata); corpo.position.y = 0.58;
+  const teto = new THREE.Mesh(new RoundedBoxGeometry(1.55, 0.52, 2.1, 4, 0.16), vidroC); teto.position.set(0, 1.1, 0.15);
+  const lanterna = new THREE.MeshStandardMaterial({ color: 0xc81e1e, emissive: 0x6a0000, roughness: .3 });
+  for (const x of [-0.66, 0.66]) { const l = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.1, 0.04), lanterna); l.position.set(x, 0.7, 2.1); g.add(l); }
+  const roda = new THREE.CylinderGeometry(0.33, 0.33, 0.24, 18), borracha = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: .9 });
+  for (const [x, z] of [[-0.86, 1.35], [0.86, 1.35], [-0.86, -1.35], [0.86, -1.35]]) { const r = new THREE.Mesh(roda, borracha); r.rotation.z = Math.PI / 2; r.position.set(x, 0.33, z); g.add(r); }
+  g.add(corpo, teto);
+  return g;
+}
+const carroFrente = fazerCarro(0x2b4a78); carroFrente.position.set(0, 0, -38); mundo.add(carroFrente);
+const contramao = [fazerCarro(0xc9cdd2), fazerCarro(0x3c4048)];
+contramao.forEach((c, i) => { c.rotation.y = Math.PI; c.position.set(CENTRO_ESTRADA - 2.1, 0, -150 - i * 210); mundo.add(c); });
+// morros ao fundo: degradê do verde da base ao azulado no topo (a névoa faz a perspectiva aérea)
+const matMorro = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true });
+for (let i = 0; i < 14; i++) {
+  const r = 70 + Math.random() * 90, h = 30 + Math.random() * 55;
+  const geo = irregular(new THREE.IcosahedronGeometry(1, 2), 0.08); geo.scale(r, h, r * (0.7 + Math.random() * 0.5));
+  const p = geo.attributes.position, c = new Float32Array(p.count * 3), base = new THREE.Color(0x4f6b45), topo = new THREE.Color(0x8a9db0), t = new THREE.Color();
+  for (let k = 0; k < p.count; k++) { t.copy(base).lerp(topo, THREE.MathUtils.clamp(p.getY(k) / h, 0, 1)); c[k * 3] = t.r; c[k * 3 + 1] = t.g; c[k * 3 + 2] = t.b; }
+  geo.setAttribute("color", new THREE.BufferAttribute(c, 3));
+  const m = new THREE.Mesh(geo, matMorro);
+  const lado = i % 2 ? -1 : 1;
+  m.position.set(lado * (120 + Math.random() * 200), -2, -300 - Math.random() * 320);
+  mundo.add(m);
+}
+
+// ======================================================================
+// Cabine: painel moldado, volante de couro, quadro de instrumentos, central multimídia "tablet", colunas, capô, retrovisor
+// ======================================================================
+const cabine = new THREE.Group(); scene.add(cabine);
+const matPainel = new THREE.MeshPhysicalMaterial({ color: 0x1f2328, roughness: .78, clearcoat: .05, clearcoatRoughness: .8 });   // plástico soft-touch
+const matPainelTopo = new THREE.MeshPhysicalMaterial({ color: 0x17191d, roughness: .85 });
+const matAcab = new THREE.MeshPhysicalMaterial({ color: 0x2a2e34, roughness: .7, clearcoat: .1 });
+const matPiano = new THREE.MeshPhysicalMaterial({ color: 0x0a0b0d, roughness: .12, clearcoat: 1, clearcoatRoughness: .05, envMapIntensity: .6 });   // preto piano
+const matEscovado = new THREE.MeshStandardMaterial({ color: 0x8f969e, roughness: .38, metalness: .9, envMapIntensity: .8 });
+const matCouro = new THREE.MeshPhysicalMaterial({ color: 0x15171a, roughness: .62, sheen: .4, sheenColor: new THREE.Color(0x3a3f46), sheenRoughness: .6 });
+const matTecido = new THREE.MeshStandardMaterial({ color: 0x6f6e6a, roughness: 1 });     // forro do teto
+const matColuna = new THREE.MeshStandardMaterial({ color: 0x3b3d41, roughness: .95 });
+function noCabine(m, sombra = true) { m.castShadow = sombra; m.receiveShadow = true; cabine.add(m); return m; }
+function arred(w, h, d, r, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
+  const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, r), mat);
+  m.position.set(x, y, z); m.rotation.set(rx, ry, rz); return noCabine(m);
+}
+// Painel: perfil lateral (profundidade x altura) extrudado na largura do carro, com bordas arredondadas.
+// No desenho, x = distância para a frente (-z do mundo) e y = altura.
+function perfilPainel() {
+  const s = new THREE.Shape();
+  s.moveTo(0.55, 0.60);
+  s.lineTo(0.565, 0.84);
+  s.quadraticCurveTo(0.575, 0.905, 0.63, 0.915);    // lábio arredondado do lado do motorista
+  s.lineTo(0.74, 0.918);
+  s.quadraticCurveTo(0.95, 0.928, 1.08, 0.936);     // tampo até a base do para-brisa
+  s.lineTo(1.09, 0.86);
+  s.lineTo(1.09, 0.60);
+  s.lineTo(0.55, 0.60);
+  return s;
+}
+const geoPainel = new THREE.ExtrudeGeometry(perfilPainel(), { depth: 1.7, bevelEnabled: true, bevelSize: 0.012, bevelThickness: 0.02, bevelSegments: 3, curveSegments: 10 });
+const painel = new THREE.Mesh(geoPainel, matPainel);
+painel.rotation.y = Math.PI / 2; painel.position.x = -0.85; noCabine(painel);
+// faixa de acabamento escovado na frente do painel e saídas de ar (brilham com o ar-condicionado ligado)
+arred(1.62, 0.018, 0.012, 0.004, matEscovado, 0, 0.80, -0.548);
+const matAr = new THREE.MeshStandardMaterial({ color: 0x101215, emissive: 0x000000, roughness: .5 });
+for (const x of [-0.66, -0.52, 0.52, 0.66]) {
+  arred(0.12, 0.045, 0.02, 0.008, matPiano, x, 0.855, -0.556);
+  arred(0.105, 0.03, 0.006, 0.003, matAr, x, 0.855, -0.546);
+}
+// binóculo do quadro de instrumentos (aba fina, só em volta do quadro; não passa na frente da central)
+arred(0.36, 0.022, 0.08, 0.01, matPainelTopo, 0, 1.05, -0.70, -0.12);
+// ---- chão: carpete, parede dos pés e pedais ----
+function texturaRuido(cor, variacao, tam = 256, rep = 6) {
+  const c = document.createElement("canvas"); c.width = c.height = tam;
+  const g = c.getContext("2d"); g.fillStyle = cor; g.fillRect(0, 0, tam, tam);
+  for (let i = 0; i < tam * tam / 6; i++) { const v = (Math.random() - .5) * variacao; g.fillStyle = `rgba(${v > 0 ? "255,255,255" : "0,0,0"},${Math.abs(v)})`; g.fillRect(Math.random() * tam, Math.random() * tam, 1, 1); }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const matCarpete = new THREE.MeshStandardMaterial({ color: 0xffffff, map: texturaRuido("#1c1e22", 0.18), roughness: 1 });
+const piso = new THREE.Mesh(new THREE.PlaneGeometry(1.72, 1.9), matCarpete);
+piso.rotation.x = -Math.PI / 2; piso.position.set(0, 0.3, -0.1); noCabine(piso, false);
+const paredePes = new THREE.Mesh(new THREE.PlaneGeometry(1.72, 0.45), matCarpete);
+paredePes.rotation.x = -0.75; paredePes.position.set(0, 0.42, -0.86); noCabine(paredePes, false);
+arred(0.07, 0.11, 0.015, 0.006, matPiano, 0.1, 0.42, -0.74, -0.75);           // acelerador
+arred(0.12, 0.08, 0.02, 0.01, matPiano, -0.06, 0.45, -0.72, -0.75);           // freio
+arred(0.16, 0.012, 0.3, 0.004, matPainel, -0.32, 0.31, -0.62, 0, 0, 0);       // descanso do pé esquerdo
+
+// ---- console central: túnel, câmbio, porta-copos e apoio de braço ----
+const CX = 0.38;   // centro do console (o motorista fica em x = 0)
+arred(0.27, 0.34, 0.95, 0.05, matAcab, CX, 0.47, -0.12);                       // túnel até o painel
+arred(0.25, 0.22, 0.12, 0.04, matPainel, CX, 0.68, -0.55, 0.35);               // frente inclinada que liga ao painel
+arred(0.23, 0.014, 0.36, 0.006, matPiano, CX, 0.645, -0.32);                   // tampa preta brilhante do câmbio
+arred(0.235, 0.004, 0.365, 0.002, matEscovado, CX, 0.638, -0.32);              // friso metálico em volta
+// alavanca: coifa de couro, haste e manopla com aro cromado
+const coifa = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.05, 0.06, 24, 1, true), matCouro);
+coifa.position.set(CX, 0.68, -0.27); noCabine(coifa);
+const haste = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.06, 16), matPiano);
+haste.position.set(CX, 0.73, -0.27); noCabine(haste);
+const manopla = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.04, 6, 20), matCouro);
+manopla.position.set(CX, 0.785, -0.27); manopla.rotation.x = 0.25; noCabine(manopla);
+const aroManopla = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.003, 8, 32), matEscovado);
+aroManopla.position.set(CX, 0.765, -0.27); aroManopla.rotation.x = Math.PI / 2; noCabine(aroManopla);
+// indicador P R N D (D aceso)
+const texMarcha = (() => {
+  const c = document.createElement("canvas"); c.width = 256; c.height = 64;
+  const g = c.getContext("2d"); g.fillStyle = "#07080a"; g.fillRect(0, 0, 256, 64);
+  g.font = "700 40px system-ui"; g.textAlign = "center"; g.textBaseline = "middle";
+  ["P", "R", "N", "D"].forEach((l, i) => { g.fillStyle = l === "D" ? "#e8f1ff" : "#4a5562"; g.fillText(l, 32 + i * 64, 34); });
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const marcha = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.025), new THREE.MeshBasicMaterial({ map: texMarcha, toneMapped: false }));
+marcha.rotation.x = -Math.PI / 2; marcha.position.set(CX, 0.6535, -0.37); cabine.add(marcha);
+// botão do freio de mão e porta-copos
+const botaoFreio = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.008, 20), matEscovado);
+botaoFreio.position.set(CX + 0.07, 0.655, -0.22); noCabine(botaoFreio);
+for (const z of [-0.17, -0.09]) {
+  const copo = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.006, 32), matPiano);
+  copo.position.set(CX - 0.05, 0.6525, z); noCabine(copo, false);
+  const fundo = new THREE.Mesh(new THREE.CircleGeometry(0.029, 32), new THREE.MeshStandardMaterial({ color: 0x050506, roughness: 1 }));
+  fundo.rotation.x = -Math.PI / 2; fundo.position.set(CX - 0.05, 0.656, z); cabine.add(fundo);
+}
+arred(0.25, 0.07, 0.36, 0.03, matCouro, CX, 0.68, 0.17);                        // apoio de braço acolchoado
+arred(0.252, 0.004, 0.34, 0.002, new THREE.MeshStandardMaterial({ color: 0x3a3f46, roughness: .8 }), CX, 0.716, 0.17);  // costura
+
+// ---- bancos de couro (motorista e passageiro) ----
+const matBanco = new THREE.MeshPhysicalMaterial({ color: 0x24272c, roughness: .7, sheen: .35, sheenColor: new THREE.Color(0x4a5058), sheenRoughness: .7 });
+const matBancoCentro = new THREE.MeshPhysicalMaterial({ color: 0x1b1d21, roughness: .85, map: texturaRuido("#ffffff", 0.25, 128, 8) });
+function banco(x, larg) {
+  const g = new THREE.Group(); g.position.set(x, 0, 0); cabine.add(g);
+  const peca = (w, h, d, r, mat, px, py, pz, rx = 0) => { const m = new THREE.Mesh(new RoundedBoxGeometry(w, h, d, 3, r), mat); m.position.set(px, py, pz); m.rotation.x = rx; m.castShadow = m.receiveShadow = true; g.add(m); return m; };
+  peca(larg, 0.12, 0.5, 0.05, matBanco, 0, 0.47, 0.33);                     // assento
+  peca(larg * 0.62, 0.02, 0.42, 0.01, matBancoCentro, 0, 0.535, 0.33);      // centro perfurado do assento
+  for (const lado of [-1, 1]) peca(0.07, 0.16, 0.48, 0.035, matBanco, lado * (larg / 2 - 0.02), 0.52, 0.33);   // laterais do assento
+  const encosto = peca(larg, 0.74, 0.13, 0.06, matBanco, 0, 0.87, 0.6, 0.16);  // encosto levemente inclinado
+  peca(larg * 0.6, 0.6, 0.02, 0.01, matBancoCentro, 0, 0.87, 0.528, 0.16);   // centro perfurado do encosto
+  for (const lado of [-1, 1]) peca(0.07, 0.62, 0.16, 0.035, matBanco, lado * (larg / 2 - 0.02), 0.88, 0.585, 0.16);
+  peca(larg * 0.55, 0.17, 0.11, 0.05, matBanco, 0, 1.36, 0.69, 0.12);       // apoio de cabeça
+  for (const lado of [-1, 1]) { const h = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.08, 10), matEscovado); h.position.set(lado * 0.06, 1.26, 0.67); g.add(h); }
+  peca(larg + 0.04, 0.05, 0.46, 0.02, matAcab, 0, 0.385, 0.33);            // base/trilho
+  return g;
+}
+banco(0, 0.52);          // motorista (atrás e abaixo do olho: aparece ao olhar em volta)
+banco(0.72, 0.36);       // passageiro, ao lado do console
+// portas: painel, apoio de braço e maçaneta
+for (const x of [-0.86, 0.86]) {
+  arred(0.06, 0.58, 1.55, 0.03, matAcab, x, 0.62, -0.2);
+  arred(0.1, 0.05, 0.6, 0.02, matCouro, x * 0.95, 0.78, -0.05);
+  arred(0.08, 0.035, 1.45, 0.015, matPainel, x * 0.985, 0.93, -0.2);
+  arred(0.012, 0.02, 0.1, 0.006, matEscovado, x * 0.955, 0.86, -0.45);
+}
+// colunas A finas (com acabamento) e forro do teto
+function coluna(x0, y0, z0, x1, y1, z1, r) {
+  const a = new THREE.Vector3(x0, y0, z0), b = new THREE.Vector3(x1, y1, z1);
+  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, a.distanceTo(b), 4, 12), matColuna);
+  m.position.copy(a).add(b).multiplyScalar(0.5);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
+  m.scale.z = 0.6; return noCabine(m);
+}
+coluna(-0.83, 0.94, -1.05, -0.71, 1.5, -0.3, 0.026); coluna(0.83, 0.94, -1.05, 0.71, 1.5, -0.3, 0.026);
+arred(1.48, 0.06, 0.14, 0.025, matTecido, 0, 1.53, -0.29);
+const teto = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.25), matTecido);
+teto.rotation.x = Math.PI / 2; teto.position.set(0, 1.565, 0.32); noCabine(teto, false);
+// retrovisor escuro, sem reflexo estourado
+arred(0.24, 0.07, 0.03, 0.02, matPainelTopo, 0.08, 1.43, -0.37);
+arred(0.22, 0.054, 0.004, 0.015, new THREE.MeshStandardMaterial({ color: 0x2b3440, roughness: .35, metalness: .35, envMapIntensity: .35 }), 0.08, 1.43, -0.354);
+arred(0.016, 0.07, 0.016, 0.006, matPainelTopo, 0.08, 1.495, -0.37);
+// capô: chapa levemente abaulada, pintura azul-escura com verniz
+const geoCapo = new THREE.PlaneGeometry(1.76, 1.7, 24, 12);
+{
+  const p = geoCapo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), t = (y + 0.85) / 1.7;   // t = 0 junto ao para-brisa, 1 na frente
+    p.setZ(i, 0.045 * (1 - (x / 0.88) ** 2) - 0.13 * t * t);
+  }
+  geoCapo.computeVertexNormals();
+}
+const capo = new THREE.Mesh(geoCapo, new THREE.MeshPhysicalMaterial({ color: 0x16213a, metalness: .2, roughness: .55, clearcoat: .25, clearcoatRoughness: .3, envMapIntensity: .12 }));
+capo.rotation.x = -Math.PI / 2 + 0.08; capo.position.set(0, 0.875, -1.92); capo.receiveShadow = true; cabine.add(capo);
+// para-brisa: vidro levemente azulado entre as colunas, o painel e o teto (as bordas ficam escondidas por eles)
+const geoVidro = new THREE.BufferGeometry().setFromPoints([
+  new THREE.Vector3(-0.82, 0.935, -1.05), new THREE.Vector3(0.82, 0.935, -1.05), new THREE.Vector3(0.7, 1.5, -0.3),
+  new THREE.Vector3(-0.82, 0.935, -1.05), new THREE.Vector3(0.7, 1.5, -0.3), new THREE.Vector3(-0.7, 1.5, -0.3)]);
+geoVidro.computeVertexNormals();
+const vidro = new THREE.Mesh(geoVidro, new THREE.MeshPhysicalMaterial({ color: 0x9db4c9, roughness: .05, transparent: true, opacity: .07, depthWrite: false, side: THREE.DoubleSide }));
+cabine.add(vidro);
+// limpadores em repouso na base do para-brisa
+const limpadores = [-0.42, 0.18].map(x => {
+  const piv = new THREE.Group(); piv.position.set(x, 0.95, -1.07); piv.rotation.set(-0.92, 0, 0.05);
+  const haste = new THREE.Mesh(new RoundedBoxGeometry(0.6, 0.012, 0.014, 2, 0.005), matPiano);
+  haste.position.x = 0.3; piv.add(haste); cabine.add(piv); return piv;
+});
+
+// ---- volante: aro de couro, três raios (sem raio em cima, para o quadro aparecer pelo vão) ----
+const volante = new THREE.Group();
+volante.position.set(0, 0.9, -0.47); volante.rotation.x = -0.36; cabine.add(volante);   // topo do aro para a frente, como num carro
+const aro = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.022, 20, 96), matCouro); aro.castShadow = true;
+const cubo = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.056, 0.045, 32), matCouro); cubo.rotation.x = Math.PI / 2;
+const almofada = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.012, 32), matPiano); almofada.rotation.x = Math.PI / 2; almofada.position.z = 0.025;
+volante.add(aro, cubo, almofada);
+for (const [ang, larg] of [[Math.PI + 0.18, 0.15], [-0.18, 0.15], [-Math.PI / 2, 0.13]]) {
+  const raio = new THREE.Mesh(new RoundedBoxGeometry(larg, 0.03, 0.022, 2, 0.01), matCouro);
+  raio.position.set(Math.cos(ang) * 0.11, Math.sin(ang) * 0.11, -0.004); raio.rotation.z = ang; raio.castShadow = true; volante.add(raio);
+  const friso = new THREE.Mesh(new RoundedBoxGeometry(larg * 0.6, 0.006, 0.004, 1, 0.002), matEscovado);
+  friso.position.set(Math.cos(ang) * 0.11, Math.sin(ang) * 0.11, 0.009); friso.rotation.z = ang; volante.add(friso);
+}
+const colunaDirecao = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.055, 0.32, 20), matPainel);
+colunaDirecao.position.set(0, 0.84, -0.6); colunaDirecao.rotation.x = 1.2; noCabine(colunaDirecao);
+
+// ---- telas (texturas desenhadas num canvas; cantos arredondados pela transparência do desenho) ----
+function tela(larg, alt, px) {
+  const c = document.createElement("canvas"); c.width = px; c.height = Math.round(px * alt / larg);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(larg, alt), new THREE.MeshBasicMaterial({ map: t, toneMapped: false, transparent: true }));
+  return { c, g: c.getContext("2d"), t, m };
+}
+// Central multimídia: "tablet" acima do tampo do painel, inclinado para o motorista, preso por um suporte.
+const central = tela(0.3, 0.18, 1240);
+central.m.position.set(0.36, 1.03, -0.66); central.m.rotation.set(-0.1, -0.36, 0, "YXZ"); cabine.add(central.m);
+const moldura = new THREE.Mesh(new RoundedBoxGeometry(0.312, 0.192, 0.012, 3, 0.01), matPiano);
+moldura.position.z = -0.0075; moldura.castShadow = true; central.m.add(moldura);
+const suporte = new THREE.Mesh(new RoundedBoxGeometry(0.06, 0.07, 0.03, 2, 0.01), matPainelTopo);
+suporte.position.set(0, -0.08, -0.03); central.m.add(suporte);
+// Quadro de instrumentos: atrás do volante, aparece pelo vão de cima do aro (como num carro real).
+const quadro = tela(0.3, 0.1, 1140);
+quadro.m.position.set(0, 0.975, -0.665); quadro.m.rotation.x = -0.24; cabine.add(quadro.m);
+const fundoQuadro = new THREE.Mesh(new RoundedBoxGeometry(0.33, 0.12, 0.02, 3, 0.012), matPiano);
+fundoQuadro.position.z = -0.012; quadro.m.add(fundoQuadro);
+
+// ---- faróis (desligados nesta versão) ----
+const farolLuzes = [];
+
+// ======================================================================
+// Mãos 3D (mesmo desenho de demo/hand3d.html), colocadas dentro do carro
+// ======================================================================
+const R = [0.017, 0.0125, 0.0110, 0.0098, 0.0088, 0.0098, 0.0090, 0.0082, 0.0074, 0.0100, 0.0092, 0.0083, 0.0075,
+           0.0095, 0.0086, 0.0078, 0.0071, 0.0088, 0.0077, 0.0070, 0.0064];
+const FINGER_BONES = [[1,2],[2,3],[3,4],[5,6],[6,7],[7,8],[9,10],[10,11],[11,12],[13,14],[14,15],[15,16],[17,18],[18,19],[19,20]];
+const PALM_EDGE = [[0,1],[0,17],[5,9],[9,13],[13,17],[2,5]];
+const ALL_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+                   [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const OUTLINE = [0, 1, 2, 5, 9, 13, 17];
+const PALM_HALF = 0.0115;
+const sphereGeo = new THREE.SphereGeometry(1, 24, 16);
+const UP = new THREE.Vector3(0, 1, 0);
+// ---------- mão realista (padrão; a tecla V alterna com o desenho antigo de esferas e cilindros) ----------
+// Um modelo de mão com malha e ossos, movido pelos 21 pontos do MediaPipe: ver demo/mao_modelo.js.
+// Aqui fica só o que depende da página: qual visual está ligado e de que lado está a palma.
+const MaoReal = ((ESPELHO, ROTULO_FIXO) => {
+  const a1 = new THREE.Vector3(), a2 = new THREE.Vector3(), a3 = new THREE.Vector3(), nP = new THREE.Vector3();
+  let visual = "realista";
+  try { if (localStorage.getItem("maoVisual") === "antigo") visual = "antigo"; } catch (e) {}
+  { const q = new URLSearchParams(location.search).get("visual"); if (q === "antigo" || q === "realista") visual = q; }
+  const todas = [];
+
+  function criar(cor, pai) {
+    const r = criarMao(cor, pai);
+    r.grupo.visible = visual === "realista"; todas.push(r);
+    return r;
+  }
+
+  // De que lado do produto vetorial (5-0) x (17-0) fica a palma. Vem do rótulo Left/Right do MediaPipe (que depende de a
+  // imagem estar espelhada ou não: ESPELHO) e, quando os dedos estão dobrados, da direção em que eles dobram (sempre para
+  // a palma). Se a dobra discordar do rótulo várias vezes seguidas, a convenção se corrige sozinha.
+  let votoEspelho = 0;
+  function ladoDaPalma(h, p, nc) {
+    let e = 0;
+    for (const [m, t] of [[5, 8], [9, 12], [13, 16], [17, 20]]) e += a3.subVectors(p[t], p[m]).dot(nc);
+    const doRotulo = h.rotulo === "Left" ? ESPELHO : h.rotulo === "Right" ? -ESPELHO : 0;
+    if (Math.abs(e) > 0.06) {
+      const curva = Math.sign(e);
+      if (doRotulo) votoEspelho = Math.max(-10, Math.min(10, votoEspelho + (curva === doRotulo ? 1 : -1)));
+      h.lado = curva;
+    } else if (doRotulo) h.lado = votoEspelho <= -4 ? -doRotulo : doRotulo;
+    return h.lado || 1;
+  }
+
+  function atualizar(r, p, h) {
+    nP.crossVectors(a1.subVectors(p[5], p[0]), a2.subVectors(p[17], p[0])).normalize();
+    atualizarMao(r, p, ladoDaPalma(h, p, nP));
+  }
+
+  // ---- poses sintéticas para ?maoteste (pontos 3D em metros, nos eixos do worldLandmarks: x direita, y baixo, z longe da câmera) ----
+  // Mão direita de verdade, palma para a câmera, dedos para cima, polegar à direita da imagem; espelhar = mão esquerda.
+  function poseTeste(nome, espelhar) {
+    const fecha = [1.45, 1.6, 0.75], ab = [0.08, 0.1, 0.05];
+    const ANG = { aberta: [ab, [0.05, 0.08, 0.04], ab, [0.12, 0.12, 0.06]], punho: [fecha, fecha, fecha, fecha],
+      um: [[0.05, 0.06, 0.03], fecha, fecha, fecha], ok: [[0.62, 0.8, 0.5], [0.15, 0.2, 0.1], [0.2, 0.25, 0.12], [0.25, 0.28, 0.14]] }[nome]
+      || [ab, ab, ab, ab];
+    const BASE = [[0.022, 0.035], [0.002, 0.040], [-0.017, 0.036], [-0.033, 0.026]];
+    const COMP = [[0.040, 0.024, 0.020], [0.045, 0.027, 0.021], [0.042, 0.026, 0.020], [0.032, 0.019, 0.018]];
+    const ABRE = [0.1, 0, -0.08, -0.18];
+    const c = Array.from({ length: 21 }, () => [0, 0, 0]);   // [lado do polegar, para cima, para a palma]
+    c[0] = [0, -0.045, 0.004];
+    for (let f = 0; f < 4; f++) {
+      const m = 5 + 4 * f; let x = BASE[f][0], u = BASE[f][1], z = 0, th = 0;
+      c[m] = [x, u, z];
+      for (let j = 0; j < 3; j++) {
+        th += ANG[f][j];
+        x += Math.sin(ABRE[f]) * Math.cos(th) * COMP[f][j]; u += Math.cos(ABRE[f]) * Math.cos(th) * COMP[f][j]; z += Math.sin(th) * COMP[f][j];
+        c[m + 1 + j] = [x, u, z];
+      }
+    }
+    const soma = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    c[1] = [0.019, -0.03, 0.006]; c[2] = [0.038, -0.01, 0.014];
+    if (nome === "ok") { c[4] = soma(c[8], [0.005, -0.004, 0.003]); c[3] = soma(c[2].map((v, i) => (v + c[4][i]) / 2), [0.013, -0.005, 0.001]); }
+    else if (nome === "punho" || nome === "um") { c[3] = soma(c[2], [-0.004, 0.018, 0.026]); c[4] = soma(c[3], [-0.022, 0.006, 0.006]); }
+    else { c[3] = soma(c[2], [0.019, 0.022, 0.009]); c[4] = soma(c[3], [0.012, 0.022, 0.006]); }
+    const giro = Number(new URLSearchParams(location.search).get("giro")) || 0;   // ?giro=3 vira a mão para ver o dorso
+    const ry = (espelhar ? -0.45 : 0.45) + giro, rx = -0.25, cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx);
+    const w = c.map(([X, U, Pz]) => {
+      const x = espelhar ? -X : X, y = -U, z = -Pz;
+      const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+      return { x: x1, y: y * cx - z1 * sx, z: y * sx + z1 * cx };
+    });
+    const m = w.reduce((s, q) => ({ x: s.x + q.x / 21, y: s.y + q.y / 21, z: s.z + q.z / 21 }), { x: 0, y: 0, z: 0 });
+    return w.map(q => ({ x: q.x - m.x, y: q.y - m.y, z: q.z - m.z }));
+  }
+  function projetar(world, T, W, H, hfov) {   // pontos 2D normalizados de uma câmera pinhole, como o MediaPipe daria
+    const f = (W / 2) / Math.tan(hfov * Math.PI / 360);
+    return world.map(w => ({ x: (f * (w.x + T.x) / (w.z + T.z) + W / 2) / W, y: (f * (w.y + T.y) / (w.z + T.z) + H / 2) / H, z: 0 }));
+  }
+
+  // ---- rótulo discreto com o visual atual ----
+  const rotulo = document.createElement("div");
+  rotulo.style.cssText = "position:fixed;left:12px;bottom:10px;z-index:60;font:500 11px system-ui,sans-serif;letter-spacing:.03em;"
+    + "color:#cfd8e3;pointer-events:none;transition:opacity .5s;opacity:" + (ROTULO_FIXO ? .5 : 0);
+  document.body.appendChild(rotulo);
+  let some = 0;
+  function mostrarRotulo() {
+    rotulo.textContent = "mão: " + visual + " · V alterna";
+    if (ROTULO_FIXO) return;
+    rotulo.style.opacity = .75; clearTimeout(some); some = setTimeout(() => { rotulo.style.opacity = 0; }, 2200);
+  }
+  rotulo.textContent = "mão: " + visual + " · V alterna";
+  function alternar() {
+    visual = visual === "realista" ? "antigo" : "realista";
+    try { localStorage.setItem("maoVisual", visual); } catch (e) {}
+    for (const r of todas) r.grupo.visible = visual === "realista";
+    mostrarRotulo();
+  }
+  return { criar, atualizar, alternar, visual: () => visual, poseTeste, projetar };
+})(1, false);
+
+function makeHand(color) {
+  const skin = new THREE.MeshPhysicalMaterial({ color, roughness: 0.48, metalness: 0, sheen: 0.6, sheenColor: new THREE.Color(0xffd9c4),
+    sheenRoughness: 0.5, clearcoat: 0.08, clearcoatRoughness: 0.6, side: THREE.DoubleSide });
+  const group = new THREE.Group(), velha = new THREE.Group(); group.add(velha);
+  const add = m => { m.castShadow = true; velha.add(m); return m; };
+  const joints = R.map((r, i) => { const m = add(new THREE.Mesh(sphereGeo, skin)); m.scale.setScalar(i === 0 ? PALM_HALF : r); return m; });
+  const bones = [...FINGER_BONES.map(([a, b]) => ({ a, b, ra: R[a], rb: R[b] })), ...PALM_EDGE.map(([a, b]) => ({ a, b, ra: PALM_HALF, rb: PALM_HALF }))]
+    .map(s => { const m = add(new THREE.Mesh(new THREE.CylinderGeometry(s.rb, s.ra, 1, 24, 1, true), skin)); m.userData = s; return m; });
+  for (const i of [1, 2, 5, 9, 13, 17]) joints[i].scale.setScalar(Math.max(R[i], PALM_HALF));
+  const n = OUTLINE.length, palmGeo = new THREE.BufferGeometry();
+  palmGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array((2 * n + 2) * 3), 3));
+  const idx = [], T0 = 0, B0 = n, TC = 2 * n, BC = 2 * n + 1;
+  for (let k = 0; k < n; k++) { const k2 = (k + 1) % n; idx.push(TC, T0 + k, T0 + k2, BC, B0 + k2, B0 + k, T0 + k, B0 + k, B0 + k2, T0 + k, B0 + k2, T0 + k2); }
+  palmGeo.setIndex(idx);
+  const palm = add(new THREE.Mesh(palmGeo, skin));
+  group.visible = false; scene.add(group);
+  return { group, velha, real: MaoReal.criar(color, group), lado: 1, rotulo: null, joints, bones, palm, pts: Array.from({ length: 21 }, () => new THREE.Vector3()), T: new THREE.Vector3(), fresh: true };
+}
+const hands = [makeHand(0xe2a07c), makeHand(0xd8956f)];
+// Visual da mão: realista (padrão) ou o antigo, de esferas e cilindros (tecla V)
+function desenharMao(h) {
+  const real = MaoReal.visual() === "realista";
+  h.velha.visible = !real; h.real.grupo.visible = real;
+  if (real) MaoReal.atualizar(h.real, h.pts, h); else desenharAntiga(h);
+  h.group.visible = true;
+}
+function alternarVisual() { MaoReal.alternar(); hands.forEach(h => { if (!h.fresh) desenharMao(h); }); }
+// ?maoteste=1: poses sintéticas fixas (aberta, punho, um dedo, OK), montadas em 3D no código e passadas por updateHand,
+// sem câmera. Com =1 elas se alternam a cada 2,5 s; ?maoteste=punho (ou aberta, um, ok) fixa uma.
+const MAOTESTE = new URLSearchParams(location.search).get("maoteste");
+function aplicarTeste() {
+  const poses = ["aberta", "punho", "um", "ok"];
+  const nome = poses.includes(MAOTESTE) ? MAOTESTE : poses[Math.floor(performance.now() / 2500) % poses.length];
+  [[0, false, -0.12], [1, true, 0.12]].forEach(([k, espelhar, tx]) => {
+    const w = MaoReal.poseTeste(nome, espelhar);
+    hands[k].rotulo = espelhar ? "Right" : "Left";
+    const z = Number(new URLSearchParams(location.search).get("dist")) || 0.42;   // ?dist=0.25 aproxima
+    updateHand(hands[k], w, MaoReal.projetar(w, { x: tx * z / 0.42, y: 0, z }, 1280, 720, HFOV), 1280, 720);
+  });
+  return nome;
+}
+
+let HFOV = 62;   // campo de visão horizontal estimado da webcam ([ e ] ajustam)
+function solveTranslation(world, img, W, H) {
+  const f = (W / 2) / Math.tan(THREE.MathUtils.degToRad(HFOV) / 2), cx = W / 2, cy = H / 2;
+  const A = [0,0,0, 0,0,0, 0,0,0], b = [0,0,0];
+  const addRow = (r, y) => { for (let i = 0; i < 3; i++) { b[i] += r[i] * y; for (let j = 0; j < 3; j++) A[i*3+j] += r[i] * r[j]; } };
+  for (let i = 0; i < 21; i++) {
+    const P = world[i], u = img[i].x * W - cx, v = img[i].y * H - cy;
+    addRow([f, 0, -u], u * P.z - f * P.x); addRow([0, f, -v], v * P.z - f * P.y);
+  }
+  const det3 = m => m[0]*(m[4]*m[8]-m[5]*m[7]) - m[1]*(m[3]*m[8]-m[5]*m[6]) + m[2]*(m[3]*m[7]-m[4]*m[6]);
+  const D = det3(A); if (Math.abs(D) < 1e-9) return null;
+  const col = c => { const m = A.slice(); for (let r = 0; r < 3; r++) m[r*3+c] = b[r]; return det3(m) / D; };
+  return new THREE.Vector3(col(0), col(1), col(2));
+}
+// A webcam vira um sensor no painel, olhando para o motorista. No sistema da câmera (x para a direita da imagem,
+// y para baixo, z para a frente, rumo à pessoa), a direita da imagem é a esquerda do motorista (-X no carro),
+// y para baixo é -Y e a frente da câmera é +Z. Assim a mão direita da pessoa aparece à direita, sobre o volante.
+// A profundidade estimada oscila bastante (vem do tamanho aparente da mão). Por isso a posição da mão no carro é uma
+// âncora suavizada e presa à região do volante: a distância real até a webcam (0,25 a 0,8 m) vira uma faixa curta
+// atrás do volante, e cada quadro só pode mover a âncora alguns centímetros.
+const ZONA = { x: [-0.5, 0.62], y: [0.8, 1.2], z: [-0.42, -0.2] };   // de perto do volante até perto do motorista
+const DIST = [0.25, 0.8];                                             // distância até a webcam que vira essa faixa
+const ALTURA_BASE = 1.0, GANHO_LATERAL = 1.15, GANHO_ALTURA = 1.0, PASSO_MAX = 0.03;
+const tmp = new THREE.Vector3(), dir = new THREE.Vector3(), cen = new THREE.Vector3(), nrm = new THREE.Vector3();
+const alvo = new THREE.Vector3();
+function updateHand(h, world, img, W, H) {
+  const T = solveTranslation(world, img, W, H);
+  if (!T || T.z < 0.08 || T.z > 3) return;
+  if (h.fresh) h.T.copy(T); else { h.T.x += (T.x - h.T.x) * 0.35; h.T.y += (T.y - h.T.y) * 0.35; h.T.z += (T.z - h.T.z) * 0.15; }
+  // âncora da mão no carro: direita da imagem = esquerda do motorista; longe da webcam = mais perto do motorista
+  const k = THREE.MathUtils.clamp((h.T.z - DIST[0]) / (DIST[1] - DIST[0]), 0, 1);
+  alvo.set(THREE.MathUtils.clamp(-h.T.x * GANHO_LATERAL, ...ZONA.x),
+           THREE.MathUtils.clamp(ALTURA_BASE - h.T.y * GANHO_ALTURA, ...ZONA.y),
+           THREE.MathUtils.lerp(ZONA.z[0], ZONA.z[1], k));
+  if (!h.ancora) h.ancora = alvo.clone();
+  else if (h.fresh) h.ancora.copy(alvo);
+  else { dir.subVectors(alvo, h.ancora); if (dir.length() > PASSO_MAX) dir.setLength(PASSO_MAX); h.ancora.add(dir); }
+  for (let i = 0; i < 21; i++) {
+    const w = world[i];   // pontos em metros, em volta do centro da mão (mesmos eixos da câmera)
+    tmp.set(h.ancora.x - w.x, h.ancora.y - w.y, h.ancora.z + w.z);
+    if (h.fresh) h.pts[i].copy(tmp); else h.pts[i].lerp(tmp, 0.55);
+  }
+  h.fresh = false;
+  desenharMao(h);
+}
+
+// desenho antigo: esferas nas juntas, cilindros nos ossos e a palma como uma placa
+function desenharAntiga(h) {
+  h.joints.forEach((m, i) => m.position.copy(h.pts[i]));
+  for (const m of h.bones) {
+    const { a, b } = m.userData;
+    dir.subVectors(h.pts[b], h.pts[a]); const len = dir.length();
+    m.position.addVectors(h.pts[a], h.pts[b]).multiplyScalar(0.5);
+    m.scale.set(1, len, 1); m.quaternion.setFromUnitVectors(UP, dir.normalize());
+  }
+  const p = h.pts;
+  cen.set(0, 0, 0); OUTLINE.forEach(i => cen.add(p[i])); cen.divideScalar(OUTLINE.length);
+  nrm.crossVectors(tmp.subVectors(p[5], p[0]), dir.subVectors(p[17], p[0])).normalize();
+  const pos = h.palm.geometry.attributes.position, n = OUTLINE.length;
+  OUTLINE.forEach((i, k) => {
+    tmp.copy(p[i]).lerp(cen, 0.08);
+    pos.setXYZ(k, tmp.x + nrm.x * PALM_HALF, tmp.y + nrm.y * PALM_HALF, tmp.z + nrm.z * PALM_HALF);
+    pos.setXYZ(n + k, tmp.x - nrm.x * PALM_HALF, tmp.y - nrm.y * PALM_HALF, tmp.z - nrm.z * PALM_HALF);
+  });
+  pos.setXYZ(2 * n, cen.x + nrm.x * PALM_HALF * 1.15, cen.y + nrm.y * PALM_HALF * 1.15, cen.z + nrm.z * PALM_HALF * 1.15);
+  pos.setXYZ(2 * n + 1, cen.x - nrm.x * PALM_HALF * 1.15, cen.y - nrm.y * PALM_HALF * 1.15, cen.z - nrm.z * PALM_HALF * 1.15);
+  pos.needsUpdate = true; h.palm.geometry.computeVertexNormals(); h.palm.geometry.computeBoundingSphere();
+}
+
+// MediaPipe no navegador, sobre o quadro que o servidor publica (a webcam fica com o servidor, para os gestos)
+const stream = $("stream"), sobre = $("sobre"), sctx = sobre.getContext("2d");
+const quadroCanvas = document.createElement("canvas"), qctx = quadroCanvas.getContext("2d");
+let landmarker = null, ultimaAnalise = 0;
+(async () => {
+  try {
+    const fileset = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const opts = delegate => ({ baseOptions: { modelAssetPath: "../modelos_externos/hand_landmarker.task", delegate },
+      runningMode: "VIDEO", numHands: 2, minHandDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    try { landmarker = await HandLandmarker.createFromOptions(fileset, opts("GPU")); }
+    catch (e) { landmarker = await HandLandmarker.createFromOptions(fileset, opts("CPU")); }
+    stream.src = "/video_cru";
+  } catch (e) { console.error(e); avisar("Mãos 3D indisponíveis: " + e.message, 4000); }
+})();
+function analisarMaos() {
+  const W = stream.naturalWidth, H = stream.naturalHeight;
+  if (!landmarker || !W || performance.now() - ultimaAnalise < 40) return;
+  ultimaAnalise = performance.now();
+  if (quadroCanvas.width !== W) { quadroCanvas.width = W; quadroCanvas.height = H; sobre.width = W; sobre.height = H; }
+  try { qctx.drawImage(stream, 0, 0); } catch (e) { return; }
+  const res = landmarker.detectForVideo(quadroCanvas, performance.now());
+  const order = res.landmarks.map((_, i) => i).sort((a, b) => res.landmarks[b][0].x - res.landmarks[a][0].x);
+  hands.forEach((h, slot) => {
+    const i = order[slot];
+    if (i === undefined) { h.group.visible = false; h.fresh = true; return; }
+    h.rotulo = res.handedness[i]?.[0]?.categoryName || null;   // Left/Right: diz de que lado fica a palma
+    updateHand(h, res.worldLandmarks[i], res.landmarks[i], W, H);
+  });
+  $("nMaos").textContent = res.landmarks.length;
+  verificarOk(res);
+  sctx.clearRect(0, 0, W, H); sctx.strokeStyle = "#7fd1ff"; sctx.lineWidth = Math.max(2, W / 240);
+  res.landmarks.forEach(lm => { for (const [a, b] of ALL_BONES) { sctx.beginPath(); sctx.moveTo(lm[a].x * W, lm[a].y * H); sctx.lineTo(lm[b].x * W, lm[b].y * H); sctx.stroke(); } });
+}
+
+// ======================================================================
+// Central multimídia: mesmas páginas e comandos do painel antigo (painel_carro.html)
+// ======================================================================
+const PAGINAS = ["musica", "clima", "telefone"];
+const NOMES_PAGINA = { musica: "Música", clima: "Ar-condicionado", telefone: "Telefone" };
+// Números (pela GRU): 1 dedo = Música, 2 = Ar-condicionado, 4 = Telefone. Três dedos fica de fora para não se confundir
+// com o OK, que é o gesto de ativação. O sinal de pare e empurrar a mão tocam/pausam, ligam/desligam e confirmam.
+const PAGINA_DO_NUMERO = { pagina_1: "musica", pagina_2: "clima", pagina_4: "telefone" };
+const CAMPOS = ["Temperatura", "Ventilação", "Direção do ar"], DIRECOES = ["Rosto", "Pés", "Rosto e pés", "Para-brisa"];
+const CONTATOS = ["Casa", "Trabalho", "Oficina"];
+const st = { pagina: "musica", tocando: false, volume: 0.6, faixa: 0, clima: { ligado: false, temp: 22, vent: 2, dir: 0, campo: 0 },
+             chamada: null, contato: 0, comandos: 0, gesto: "—", conf: 0,
+             menu: false, selecionada: 0 };
+let faixas = [];
+const SINTETICAS = [
+  { titulo: "Estrada aberta", artista: "Sintetizada", cor: "#3f7fd6", notas: [57, 60, 64, 67, 64, 60], bpm: 112 },
+  { titulo: "Fim de tarde", artista: "Sintetizada", cor: "#d6743f", notas: [55, 59, 62, 66, 62, 59], bpm: 96 },
+  { titulo: "Cidade à noite", artista: "Sintetizada", cor: "#8a4fd6", notas: [52, 55, 59, 62, 59, 55], bpm: 124 },
+];
+async function carregarFaixas() {
+  let nomes = [];
+  try { nomes = await (await fetch("/musicas/lista")).json(); } catch (e) { nomes = []; }
+  faixas = nomes.length ? nomes.map(arq => {
+    const base = arq.replace(/\.(mp3|m4a|wav|ogg)$/i, "").replace(/_/g, " "), partes = base.split(" - ");
+    let h = 0; for (const ch of base) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    return { arquivo: arq, titulo: partes.slice(1).join(" - ") || base, artista: partes.length > 1 ? partes[0] : "Arquivo de áudio", cor: `hsl(${h} 55% 45%)` };
+  }) : SINTETICAS;
+  desenharCentral();
+}
+// ---- som ----
+let ctx = null, mestre = null, audioEl = null, relogioSintese = null, passoSintese = 0, fatorVoz = 1;
+function iniciarSom() {
+  if (ctx) { ctx.resume(); return; }
+  ctx = new AudioContext(); mestre = ctx.createGain(); mestre.connect(ctx.destination); aplicarVolume();
+}
+let fatorBip = 1;
+function aplicarVolume() { if (mestre) mestre.gain.setTargetAtTime(st.volume * fatorVoz * fatorBip * (st.chamada ? 0.25 : 1), ctx.currentTime, 0.05); }
+function notaSintetica() {
+  const f = faixas[st.faixa], t = ctx.currentTime, n = f.notas[passoSintese++ % f.notas.length];
+  for (const [mult, gan] of [[1, 0.16], [2, 0.05]]) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = mult === 1 ? "triangle" : "sine"; o.frequency.value = 440 * Math.pow(2, (n - 69) / 12) * mult;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gan, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+    o.connect(g); g.connect(mestre); o.start(t); o.stop(t + 0.55);
+  }
+  if (passoSintese % 4 === 0) {   // bumbo leve
+    const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.15);
+    g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2); o.connect(g); g.connect(mestre); o.start(t); o.stop(t + 0.22);
+  }
+}
+function tocar() {
+  if (!faixas.length) return;
+  iniciarSom();
+  const f = faixas[st.faixa];
+  clearInterval(relogioSintese);
+  if (f.arquivo) {
+    if (!audioEl) { audioEl = new Audio(); ctx.createMediaElementSource(audioEl).connect(mestre); audioEl.addEventListener("ended", () => trocarFaixa(1)); }
+    const url = "/musicas/" + encodeURIComponent(f.arquivo);
+    if (audioEl.getAttribute("src") !== url) audioEl.src = url;
+    audioEl.play().catch(() => avisar("Clique na tela para liberar o som"));
+  } else {
+    relogioSintese = setInterval(notaSintetica, 60000 / f.bpm / 2);
+  }
+  st.tocando = true; desenharCentral();
+}
+function pausar() { clearInterval(relogioSintese); if (audioEl) audioEl.pause(); st.tocando = false; desenharCentral(); }
+function trocarFaixa(d) {
+  st.faixa = (st.faixa + d + faixas.length) % faixas.length; passoSintese = 0;
+  if (audioEl && faixas[st.faixa].arquivo) { audioEl.src = "/musicas/" + encodeURIComponent(faixas[st.faixa].arquivo); }
+  if (st.tocando) tocar(); else desenharCentral();
+}
+// ---- voz: fala cada ação em voz alta, para o motorista não precisar olhar a tela ----
+// A música abaixa enquanto a voz fala. fila = true espera a fala anterior terminar (usado no "janela fechada").
+const temVoz = "speechSynthesis" in window;
+function vozPt() {
+  const v = speechSynthesis.getVoices();
+  return v.find(x => /^pt[-_]BR/i.test(x.lang)) || v.find(x => /^pt/i.test(x.lang)) || null;
+}
+let falando = 0;
+function falar(frases, fila = false) {
+  if (!temVoz || !frases.length) return;
+  if (!fila) { speechSynthesis.cancel(); falando = 0; }
+  const voz = vozPt();
+  fatorVoz = 0.2; aplicarVolume();
+  frases.forEach(txt => {
+    const u = new SpeechSynthesisUtterance(txt.replace(/[▶◀👌📞❚]/gu, "").trim()); u.lang = "pt-BR"; u.rate = 1.08;
+    if (voz) u.voice = voz;
+    falando++;
+    u.onend = u.onerror = () => { if (--falando <= 0) { falando = 0; fatorVoz = 1; aplicarVolume(); } };
+    speechSynthesis.speak(u);
+  });
+}
+// mostra na tela e fala em voz alta (fala pode ser um texto diferente do mostrado)
+function anunciar(txt, fala = txt) { avisar(txt); falar([fala]); }
+// ---- legenda dos gestos ----
+// "Empurrar a mão" faz o papel do antigo sinal de pare (tocar/pausar, ligar/desligar, confirmar); "puxar a mão" explica.
+function comandosAtuais() {
+  const c = st.chamada, p = st.pagina;
+  if (c && c.estado === "tocando") return [["Manter polegar para cima", "atende"], ["Manter polegar para baixo", "recusa"]];
+  if (st.menu) return [["Polegar para cima ou baixo", "navega"], ["Pare ou empurrar a mão", "toca a escolhida"], ["Tamborilar", "fecha o menu"]];
+  if (c) return [["Pare ou empurrar a mão", "encerra"]];
+  const paginas = ["1 · 2 · 4 dedos", "Música · Ar · Telefone"];
+  if (p === "clima") return [["Deslizar para os lados", "troca o ajuste"], ["Polegar", "muda o valor"], ["Pare ou empurrar a mão", st.clima.ligado ? "desliga" : "liga"], paginas];
+  if (p === "telefone") return [["Pare ou empurrar a mão", "simula uma chamada"], paginas];
+  return [["Deslizar à direita", "próxima música"], ["Deslizar à esquerda", "música anterior"], ["Pare ou empurrar a mão", st.tocando ? "pausa" : "toca"], ["Polegar", "volume"], ["Tamborilar os dedos", "menu de músicas"], paginas];
+}
+function atualizarLegenda() {
+  $("legenda").innerHTML = `<h4>${NOMES_PAGINA[st.pagina]}${st.chamada ? " · chamada" : ""}</h4><b>👌 OK:</b> abre a janela de comandos (${JANELA_S} s)<br>` +
+    [...comandosAtuais(), ["Puxar a mão", "explica os comandos"]].map(([g, a]) => `<b>${g}:</b> ${a}`).join("<br>");
+}
+let tempoAviso;
+function avisar(txt, ms = 1600) { const a = $("aviso"); a.textContent = txt; a.classList.add("ver"); clearTimeout(tempoAviso); tempoAviso = setTimeout(() => a.classList.remove("ver"), ms); }
+
+// ---- comandos (mesmos nomes do painel antigo e da apresentação) ----
+function mostrarPagina(nova) { st.pagina = nova; atualizarLegenda(); desenharCentral(); falar([NOMES_PAGINA[nova]]); }
+function iniciarChamada() {
+  const nome = CONTATOS[st.contato++ % CONTATOS.length];
+  if (!janelaAberta()) { registrarAtivacao("ligacao"); abrirJanela(false); }   // ligação recebida: a janela abre sozinha para a pessoa decidir
+  st.chamada = { nome, estado: "tocando", pendente: null, inicio: 0, retomar: false };
+  st.chamada.limite = setTimeout(() => terminarChamada("Chamada perdida: " + nome), 20000);
+  aplicarVolume(); anunciar("📞 Chamada de " + nome, "Chamada de " + nome + ". Mantenha o polegar para cima para atender."); atualizarLegenda(); desenharCentral();
+}
+function terminarChamada(txt) {
+  clearTimeout(st.chamada.limite);
+  const retomar = st.chamada.retomar; st.chamada = null; aplicarVolume();
+  if (retomar) tocar();
+  anunciar(txt); atualizarLegenda(); desenharCentral();
+  setTimeout(liberarJanela, 900);   // depois da fala do fim da ligação
+}
+function executar(c, repeticao = false) {
+  let feito = true;
+  if (c === "ajuda") { if (!repeticao) { falar([NOMES_PAGINA[st.pagina], ...comandosAtuais().map(([g, a]) => g + ": " + a)]); avisar("Comandos de " + NOMES_PAGINA[st.pagina]); st.comandos++; } atualizarHud(); return true; }
+  if (st.chamada) {
+    const ch = st.chamada;
+    if (ch.estado === "atendida") { if (c === "alternar" && !repeticao) terminarChamada("Chamada encerrada: " + ch.nome); else feito = false; }
+    else if (c === "volume_mais" || c === "volume_menos") {
+      // atender ou recusar exige manter o polegar (o servidor repete o gesto mantido): evita disparo por engano
+      if (!repeticao) { ch.pendente = c; anunciar(c === "volume_mais" ? "Mantenha para atender" : "Mantenha para recusar"); feito = false; }
+      else if (ch.pendente === c) {
+        if (c === "volume_mais") { clearTimeout(ch.limite); ch.retomar = st.tocando; if (st.tocando) pausar(); ch.estado = "atendida"; ch.inicio = performance.now(); anunciar("Chamada atendida"); atualizarLegenda(); }
+        else terminarChamada("Chamada recusada: " + ch.nome);
+      } else feito = false;
+    } else feito = false;
+  }
+  else if (st.menu) {
+    // com o menu aberto, só valem navegar, escolher e fechar
+    if (c === "volume_mais") { st.selecionada = (st.selecionada - 1 + faixas.length) % faixas.length; anunciar(faixas[st.selecionada].titulo, "Selecionada: " + faixas[st.selecionada].titulo); }
+    else if (c === "volume_menos") { st.selecionada = (st.selecionada + 1) % faixas.length; anunciar(faixas[st.selecionada].titulo, "Selecionada: " + faixas[st.selecionada].titulo); }
+    else if (repeticao) feito = false;
+    else if (c === "alternar") { st.menu = false; if (st.selecionada !== st.faixa) { st.faixa = st.selecionada; passoSintese = 0; if (audioEl) audioEl.removeAttribute("src"); } tocar(); anunciar("▶ " + faixas[st.faixa].titulo, "Tocando " + faixas[st.faixa].titulo); atualizarLegenda(); setTimeout(liberarJanela, 900); }
+    else if (c === "tamborilar") { st.menu = false; anunciar("Menu fechado"); atualizarLegenda(); setTimeout(liberarJanela, 600); }
+    else feito = false;
+  }
+  else if (c === "tamborilar") {
+    if (repeticao) return;
+    if (st.pagina !== "musica") { st.pagina = "musica"; }
+    st.menu = true; st.selecionada = st.faixa; anunciar("Menu de músicas", "Menu de músicas. Selecionada: " + faixas[st.faixa].titulo); atualizarLegenda();
+  }
+  else if (c.startsWith("pagina_")) {
+    // 1 a 4 dedos (reconhecidos pelos pontos da mão + GRU) abrem direto uma página
+    if (repeticao) return;
+    const nova = PAGINA_DO_NUMERO[c];
+    if (!nova) return;
+    if (nova !== st.pagina) mostrarPagina(nova);
+    avisar(NOMES_PAGINA[nova]);
+  }
+  else if (c === "funcao" || c === "funcao_anterior") {
+    if (repeticao) return;
+    const nova = PAGINAS[(PAGINAS.indexOf(st.pagina) + (c === "funcao" ? 1 : -1) + PAGINAS.length) % PAGINAS.length];
+    mostrarPagina(nova); avisar(NOMES_PAGINA[nova]);
+  }
+  else if (st.pagina === "clima") {
+    const k = st.clima;
+    if (c === "volume_mais" || c === "volume_menos") {
+      const d = c === "volume_mais" ? 1 : -1;
+      if (k.campo === 0) k.temp = Math.max(16, Math.min(28, k.temp + d));
+      else if (k.campo === 1) k.vent = Math.max(1, Math.min(5, k.vent + d));
+      else k.dir = (k.dir + d + DIRECOES.length) % DIRECOES.length;
+      anunciar(k.campo === 0 ? k.temp + "°C" : k.campo === 1 ? "Ventilação " + k.vent : DIRECOES[k.dir],
+               k.campo === 0 ? k.temp + " graus" : k.campo === 1 ? "Ventilação " + k.vent : "Ar no " + DIRECOES[k.dir]);
+    }
+    else if (repeticao) feito = false;
+    else if (c === "proxima" || c === "anterior") { k.campo = (k.campo + (c === "proxima" ? 1 : -1) + 3) % 3; anunciar(CAMPOS[k.campo]); }
+    else if (c === "alternar") { k.ligado = !k.ligado; anunciar("Ar-condicionado " + (k.ligado ? "ligado" : "desligado")); atualizarLegenda(); }
+    else feito = false;
+  }
+  else if (repeticao) feito = false;
+  else if (st.pagina === "telefone") { if (c === "alternar") iniciarChamada(); else feito = false; }
+  else if (c === "proxima") { trocarFaixa(1); if (!st.tocando) tocar(); anunciar("▶ " + faixas[st.faixa].titulo, "Próxima: " + faixas[st.faixa].titulo); }
+  else if (c === "anterior") { trocarFaixa(-1); if (!st.tocando) tocar(); anunciar("◀ " + faixas[st.faixa].titulo, "Anterior: " + faixas[st.faixa].titulo); }
+  else if (c === "alternar") { st.tocando ? pausar() : tocar(); anunciar(st.tocando ? "Tocando" : "Pausado", st.tocando ? "Tocando " + faixas[st.faixa].titulo : "Música pausada"); atualizarLegenda(); }
+  else if (c === "volume_mais" || c === "volume_menos") { st.volume = Math.max(0, Math.min(1, Math.round((st.volume + (c === "volume_mais" ? 0.1 : -0.1)) * 10) / 10)); aplicarVolume(); anunciar("Volume " + Math.round(st.volume * 100) + "%", "Volume " + Math.round(st.volume * 100)); }
+  else feito = false;
+  if (feito) st.comandos++;
+  desenharCentral(); atualizarHud();
+  return feito;
+}
+
+// ---- desenho da central multimídia ----
+function caixaArred(g, x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function desenharCentral() {
+  const { g, c, t } = central, W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H); g.save(); caixaArred(g, 0, 0, W, H, 34); g.clip();
+  const grad = g.createLinearGradient(0, 0, 0, H); grad.addColorStop(0, "#121821"); grad.addColorStop(1, "#090c11");
+  g.fillStyle = grad; g.fillRect(0, 0, W, H);
+  // abas
+  PAGINAS.forEach((p, i) => {
+    const x = 30 + i * (W - 60) / PAGINAS.length, w = (W - 60) / PAGINAS.length - 14, ativa = p === st.pagina;
+    caixaArred(g, x, 22, w, 64, 16); g.fillStyle = ativa ? "#2d7ff9" : "#1d242e"; g.fill();
+    g.fillStyle = ativa ? "#fff" : "#9aa7b4"; g.font = "600 30px system-ui"; g.textAlign = "center"; g.fillText(NOMES_PAGINA[p], x + w / 2, 65);
+  });
+  g.textAlign = "left";
+  const hora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  g.fillStyle = "#9aa7b4"; g.font = "500 26px system-ui"; g.textAlign = "right"; g.fillText(hora, W - 30, H - 24); g.textAlign = "left";
+  const y0 = 120;
+  if (st.chamada) {
+    g.fillStyle = "#1e3a28"; caixaArred(g, 60, y0 + 20, W - 120, H - y0 - 90, 30); g.fill();
+    g.fillStyle = "#fff"; g.font = "700 64px system-ui"; g.fillText("📞 " + st.chamada.nome, 110, y0 + 140);
+    g.font = "500 34px system-ui"; g.fillStyle = "#b7e4c7";
+    g.fillText(st.chamada.estado === "tocando" ? "Chamada recebida (simulada)" : "Em chamada · " + formatar((performance.now() - st.chamada.inicio) / 1000), 110, y0 + 200);
+    g.fillText(st.chamada.estado === "tocando" ? "Manter 👍 atende · manter 👎 recusa" : "Pare ou empurrar a mão encerra", 110, y0 + 260);
+  } else if (st.menu && faixas.length) {
+    g.fillStyle = "#9aa7b4"; g.font = "500 32px system-ui"; g.fillText("Menu de músicas", 60, y0 + 40);
+    const inicio = Math.max(0, Math.min(st.selecionada - 2, faixas.length - 5));
+    faixas.slice(inicio, inicio + 5).forEach((f, k) => {
+      const i = inicio + k, y = y0 + 70 + k * 86, sel = i === st.selecionada;
+      caixaArred(g, 60, y, W - 120, 72, 16); g.fillStyle = sel ? "#2d7ff9" : "#18202a"; g.fill();
+      g.fillStyle = "#fff"; g.font = (sel ? "700" : "500") + " 34px system-ui"; g.fillText(`${i + 1}. ${f.titulo.slice(0, 34)}`, 90, y + 47);
+      if (i === st.faixa) { g.fillStyle = sel ? "#dbe8ff" : "#7dd3a6"; g.font = "600 24px system-ui"; g.textAlign = "right"; g.fillText("ATUAL", W - 90, y + 45); g.textAlign = "left"; }
+    });
+  } else if (st.pagina === "musica" && faixas.length) {
+    const f = faixas[st.faixa];
+    g.fillStyle = f.cor; caixaArred(g, 60, y0 + 10, 300, 300, 24); g.fill();
+    g.fillStyle = "rgba(255,255,255,.85)"; g.font = "120px system-ui"; g.textAlign = "center"; g.fillText("♪", 210, y0 + 210); g.textAlign = "left";
+    g.fillStyle = "#fff"; g.font = "700 56px system-ui"; g.fillText(f.titulo.slice(0, 26), 400, y0 + 90);
+    g.fillStyle = "#9aa7b4"; g.font = "500 36px system-ui"; g.fillText(f.artista.slice(0, 32), 400, y0 + 145);
+    g.fillText(`Faixa ${st.faixa + 1} de ${faixas.length}`, 400, y0 + 195);
+    // progresso (arquivo) ou "ao vivo" (sintetizada)
+    let frac = 0; if (audioEl && f.arquivo && audioEl.duration) frac = audioEl.currentTime / audioEl.duration;
+    g.fillStyle = "#273140"; caixaArred(g, 400, y0 + 225, W - 520, 12, 6); g.fill();
+    g.fillStyle = "#2d7ff9"; caixaArred(g, 400, y0 + 225, (W - 520) * (f.arquivo ? frac : (st.tocando ? (performance.now() / 8000) % 1 : 0)), 12, 6); g.fill();
+    g.fillStyle = "#fff"; g.font = "700 64px system-ui"; g.fillText(st.tocando ? "❚❚" : "▶", 400, y0 + 315);
+    g.fillStyle = "#9aa7b4"; g.font = "500 30px system-ui"; g.fillText("Volume", W - 330, y0 + 300);
+    g.fillStyle = "#273140"; caixaArred(g, W - 210, y0 + 280, 150, 20, 10); g.fill();
+    g.fillStyle = "#2d7ff9"; caixaArred(g, W - 210, y0 + 280, 150 * st.volume, 20, 10); g.fill();
+  } else if (st.pagina === "clima") {
+    const k = st.clima;
+    const campos = [["Temperatura", k.temp + "°C"], ["Ventilação", "●".repeat(k.vent) + "○".repeat(5 - k.vent)], ["Direção do ar", DIRECOES[k.dir]]];
+    campos.forEach(([n, v], i) => {
+      const x = 60 + i * (W - 120) / 3, w = (W - 120) / 3 - 24, ativo = i === k.campo;
+      caixaArred(g, x, y0 + 20, w, 260, 24); g.fillStyle = ativo ? "#1f3550" : "#18202a"; g.fill();
+      if (ativo) { g.strokeStyle = "#2d7ff9"; g.lineWidth = 5; g.stroke(); }
+      g.fillStyle = "#9aa7b4"; g.font = "500 32px system-ui"; g.fillText(n, x + 26, y0 + 80);
+      g.fillStyle = "#fff"; g.font = "700 " + (i === 1 ? 46 : 60) + "px system-ui"; g.fillText(v, x + 26, y0 + 190);
+    });
+    g.fillStyle = k.ligado ? "#7dd3a6" : "#9aa7b4"; g.font = "600 36px system-ui"; g.fillText("Ar-condicionado " + (k.ligado ? "ligado" : "desligado"), 60, y0 + 345);
+  } else if (st.pagina === "telefone") {
+    g.fillStyle = "#9aa7b4"; g.font = "500 34px system-ui"; g.fillText("Contatos", 60, y0 + 50);
+    CONTATOS.forEach((n, i) => { caixaArred(g, 60, y0 + 80 + i * 90, W - 120, 74, 18); g.fillStyle = "#18202a"; g.fill(); g.fillStyle = "#fff"; g.font = "600 38px system-ui"; g.fillText("👤  " + n, 90, y0 + 130 + i * 90); });
+  }
+  g.restore();
+  t.needsUpdate = true;
+}
+function formatar(s) { return Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0"); }
+// ---- quadro de instrumentos ----
+let velocidade = 88;
+function desenharQuadro() {
+  const { g, c, t } = quadro, W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H); g.save(); caixaArred(g, 0, 0, W, H, 30); g.clip();
+  g.fillStyle = "#05070a"; g.fillRect(0, 0, W, H);
+  g.fillStyle = "#fff"; g.font = "700 150px system-ui"; g.textAlign = "center"; g.fillText(Math.round(velocidade), W / 2, 205);
+  g.fillStyle = "#7d8a97"; g.font = "500 34px system-ui"; g.fillText("km/h", W / 2, 255); g.textAlign = "left";
+  // barra de velocidade
+  g.strokeStyle = "#1c2733"; g.lineWidth = 16; g.beginPath(); g.arc(W / 2, 175, 150, Math.PI * 0.8, Math.PI * 2.2); g.stroke();
+  g.strokeStyle = "#2d7ff9"; g.beginPath(); g.arc(W / 2, 175, 150, Math.PI * 0.8, Math.PI * (0.8 + 1.4 * Math.min(1, velocidade / 160))); g.stroke();
+  // indicadores
+  const aberta = janelaAberta();
+  g.globalAlpha = aberta ? 1 : 0.3; g.fillStyle = aberta ? "#3ad07a" : "#9aa7b4"; g.font = "700 44px system-ui";
+  g.fillText(aberta ? "👌 ATIVO" : "👌", 50, 90);
+  g.globalAlpha = st.clima.ligado ? 1 : 0.25; g.fillStyle = "#8fd0ff"; g.font = "54px system-ui"; g.fillText("❄", 290, 90);
+  g.globalAlpha = 1;
+  g.fillStyle = "#9aa7b4"; g.font = "500 30px system-ui"; g.fillText(st.tocando && faixas.length ? "♪ " + faixas[st.faixa].titulo.slice(0, 22) : "", 50, 300);
+  g.textAlign = "right"; g.fillText("Gesto: " + st.gesto, W - 50, 90);
+  if (st.regra) { g.font = "500 24px system-ui"; g.fillText("contagem de dedos", W - 50, 128); g.font = "500 30px system-ui"; }
+  else { g.fillStyle = "#2d7ff9"; g.fillRect(W - 50 - 260 * st.conf, 110, 260 * st.conf, 8); }
+  g.fillStyle = "#9aa7b4"; g.fillText(new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }), W - 50, 300);
+  g.textAlign = "left";
+  g.restore();
+  t.needsUpdate = true;
+}
+
+// ======================================================================
+// Janela de ativação: o OK (👌) abre uma janela de JANELA_S segundos com um bip; só dentro dela um gesto vira comando.
+// No fim, outro bip. Fora da janela, o modelo continua reconhecendo (aparece na tela), mas nada é executado.
+// O OK é reconhecido aqui, pela geometria dos pontos da mão (MediaPipe): pontas do polegar e do indicador encostadas
+// e médio, anelar e mínimo esticados, mantido por OK_SEGURAR segundos.
+// ======================================================================
+const JANELA_S = 7, OK_SEGURAR = 0.4;
+let janelaAte = 0, okDesde = 0, okSolto = true, fimAgendado = null;
+// O menu de músicas e a ligação (tocando ou atendida) seguram a janela aberta até acabarem; aí ela fecha sozinha.
+function janelaFixa() { return st.menu || !!st.chamada; }
+function janelaAberta() { return performance.now() < janelaAte || janelaFixa(); }
+function fecharJanela() {
+  janelaAte = 0; clearTimeout(fimAgendado);
+  bip([1047, 784, 523], 0.2); avisar("Janela fechada", 1000); setTimeout(() => falar(["Janela fechada"], true), 550); desenharQuadro();
+}
+// chamada quando o menu fecha ou a ligação termina: fecha a janela na hora
+function liberarJanela() { if (!janelaFixa()) fecharJanela(); }
+// Sinal sonoro tipo "carrilhão": cada nota tem a fundamental e um harmônico, com ataque rápido e cauda curta. Fica bem
+// mais alto que a música, que abaixa enquanto o sinal toca (fatorBip).
+function bip(notas, duracao = 0.16) {
+  try {
+    if (!ctx) { ctx = new AudioContext(); mestre = ctx.createGain(); mestre.connect(ctx.destination); aplicarVolume(); }
+    ctx.resume();
+    fatorBip = 0.15; aplicarVolume();
+    const fim = notas.length * (duracao + 0.04) + 0.35;
+    setTimeout(() => { fatorBip = 1; aplicarVolume(); }, fim * 1000);
+    notas.forEach((f, i) => {
+      const t = ctx.currentTime + i * (duracao + 0.04);
+      [[1, "triangle", 0.55], [2, "sine", 0.18], [3, "sine", 0.08]].forEach(([mult, tipo, ganho]) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = tipo; o.frequency.value = f * mult;
+        g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(ganho, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + duracao + 0.25);
+        o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + duracao + 0.3);
+      });
+    });
+  } catch (e) { /* sem som: a janela continua visível na tela */ }
+}
+function abrirJanela(comVoz = true) {
+  janelaAte = performance.now() + JANELA_S * 1000;
+  bip([784, 1047, 1319]);                // abre: três notas subindo (sol, dó, mi)
+  avisar("👌 Janela aberta: faça o comando", 1400);
+  if (comVoz) setTimeout(() => falar(["Janela aberta"]), 450);
+  clearTimeout(fimAgendado);
+  // fecha depois de JANELA_S, a menos que o menu ou uma ligação a estejam segurando (aí fecha quando eles acabarem)
+  fimAgendado = setTimeout(() => { if (!janelaFixa()) fecharJanela(); }, JANELA_S * 1000);
+  desenharQuadro();
+}
+function atualizarJanela() {
+  const fixa = janelaFixa(), resta = Math.max(0, janelaAte - performance.now()) / 1000, aberta = fixa || resta > 0;
+  $("janela").classList.toggle("aberta", aberta); $("borda").classList.toggle("ver", aberta);
+  $("janelaTitulo").textContent = fixa ? `Janela aberta · ${st.chamada ? "durante a ligação" : "menu de músicas"}`
+    : aberta ? `Janela aberta · ${resta.toFixed(1)} s` : "Faça 👌 para ativar";
+  $("janelaTempo").style.width = (fixa ? 100 : aberta ? resta / JANELA_S * 100 : 0) + "%";
+}
+function reta(p, a, d) {   // dedo esticado: distância base→ponta / comprimento do dedo
+  const dist = (i, j) => Math.hypot(p[i].x - p[j].x, p[i].y - p[j].y, p[i].z - p[j].z);
+  return dist(a, d) / Math.max(dist(a, a + 1) + dist(a + 1, a + 2) + dist(a + 2, d), 1e-6);
+}
+// Medidas do OK em cada mão. A profundidade dos pontos 3D tem ruído (as pontas do polegar e do indicador "se afastam"
+// na mão 3D), então a pinça usa a menor das duas medidas: nos pontos 3D (metros) e nos 2D da imagem (pixels), sempre
+// dividida pelo tamanho da palma (pulso → base do médio). Os dedos esticados usam a maior das duas.
+const OK_PINCA = 0.5, OK_RETA = 0.78;
+function medidasOk(w, l, W, H) {
+  const d3 = (i, j) => Math.hypot(w[i].x - w[j].x, w[i].y - w[j].y, w[i].z - w[j].z);
+  const d2 = (i, j) => Math.hypot((l[i].x - l[j].x) * W, (l[i].y - l[j].y) * H);
+  const reta2 = (a, d) => d2(a, d) / Math.max(d2(a, a + 1) + d2(a + 1, a + 2) + d2(a + 2, d), 1e-6);
+  const pinca = Math.min(d3(4, 8) / Math.max(d3(0, 9), 1e-6), d2(4, 8) / Math.max(d2(0, 9), 1e-6));
+  const dedos = [[9, 12], [13, 16], [17, 20]].map(([a, d]) => Math.max(reta(w, a, d), reta2(a, d)));
+  return { pinca, dedos, ok: pinca < OK_PINCA && dedos.every(r => r > OK_RETA) };
+}
+let ultimoOk = 0;
+function verificarOk(res) {
+  const agora = performance.now(), W = stream.naturalWidth, H = stream.naturalHeight;
+  const medidas = res.worldLandmarks.map((w, i) => medidasOk(w, res.landmarks[i], W, H));
+  const algum = medidas.some(m => m.ok);
+  // na tela: o quanto a mão está perto do OK (pinça < 0,5 e os três dedos > 0,78)
+  if (medidas.length && !janelaAberta()) {
+    const m = medidas.reduce((a, b) => (a.pinca < b.pinca ? a : b));
+    $("janelaSub").textContent = `OK: pinça ${m.pinca.toFixed(2)} (< ${OK_PINCA}) · dedos ${m.dedos.map(r => r.toFixed(2)).join(" ")} (> ${OK_RETA})`;
+  }
+  if (medidas.length) {   // diagnóstico: últimas leituras do OK (só números), enviadas quando a janela abre
+    diagOk.push({ t: Math.round(agora), maos: medidas.map(m => ({ pinca: +m.pinca.toFixed(3), dedos: m.dedos.map(r => +r.toFixed(3)), ok: m.ok })) });
+    if (diagOk.length > 40) diagOk.shift();
+  }
+  if (algum) ultimoOk = agora;
+  // tolera falhas curtas da leitura (até 0,25 s) sem perder a contagem
+  if (!algum && agora - ultimoOk > 250) { okDesde = 0; okSolto = true; return; }
+  if (!algum) return;
+  if (!okDesde) okDesde = agora;
+  // precisa soltar o OK entre uma ativação e outra; segurar o OK com a janela aberta não reabre
+  if (okSolto && !janelaAberta() && agora - okDesde >= OK_SEGURAR * 1000) { okSolto = false; registrarAtivacao("ok"); abrirJanela(); }
+}
+// Diagnóstico da "ativação sozinha": grava o motivo de cada abertura da janela em resultados/webcam_ao_vivo/ativacao_*.json
+const diagOk = [];
+function registrarAtivacao(causa) {
+  try {
+    fetch("/teste/salvar?nome=ativacao_" + Date.now(), { method: "POST", body: JSON.stringify({
+      causa, hora: new Date().toISOString(), pagina: st.pagina, leituras: diagOk.slice() }) }).catch(() => {});
+  } catch (e) { /* diagnóstico nunca atrapalha a demo */ }
+}
+
+// ======================================================================
+// Gestos: da apresentação (postMessage) ou direto do servidor (/eventos)
+// ======================================================================
+function atualizarHud() { $("nComandos").textContent = st.comandos; }
+function receber(e) {
+  if (e.tipo === "erro") { $("conexao").textContent = e.mensagem; $("ponto").className = ""; }
+  if (e.tipo === "comando" && e.comando) {
+    const nome = e.gesto || e.classe || e.comando;
+    if (janelaAberta() && !okSolto && performance.now() - ultimoOk < 300) {
+      // o OK ainda está na mão: um "pare" aqui seria o próprio OK lido pela CNN
+      if (!e.repeticao) $("registro").innerHTML = `último comando do servidor: ${nome} → <b class="nao">ignorado (solte o OK primeiro)</b>`;
+    } else if (janelaAberta()) {
+      const feito = executar(e.comando, !!e.repeticao);
+      if (!e.repeticao) $("registro").innerHTML = `último comando do servidor: ${nome} → ${feito ? '<b class="sim">executado</b>' : '<b class="nao">sem efeito nesta tela</b>'}`;
+    } else if (!e.repeticao) {
+      $("registro").innerHTML = `último comando do servidor: ${nome} → <b class="nao">ignorado (janela fechada)</b>`;
+    }
+  }
+  if (e.tipo === "estado") {
+    // fonte "regra": número pela contagem dos dedos, sem porcentagem (confianca vem null); a barra fica cheia.
+    st.regra = e.fonte === "regra" && !e.aquecendo;
+    st.gesto = e.aquecendo ? "aquecendo…" : e.gesto;
+    st.conf = st.regra ? 1 : (e.confianca || 0);
+    $("gesto").textContent = st.regra ? `${st.gesto} · contagem de dedos` : st.gesto; $("gesto").className = e.e_comando ? "comando" : "";
+    $("confianca").style.width = (st.conf * 100) + "%"; $("nMs").textContent = Math.round(e.ms || 0);
+    if (e.pontos) {
+      const q = e.pontos;
+      $("pontosInfo").innerHTML = !q.mao ? "pontos da mão: <b>sem mão</b>"
+        : `pontos da mão: <b>${q.parada ? "parada" : "em movimento"}</b> · dedos: ${q.regra || "—"} · número: ${q.numero || "—"}`;
+    } else $("pontosInfo").textContent = "pontos da mão: desligados (servidor sem --pontos)";
+  }
+}
+if (EMBUTIDO) {
+  $("conexao").textContent = "Gestos ligados"; $("ponto").className = "ok";
+  addEventListener("message", ev => { if (ev.origin === location.origin && ev.data && ev.data.tipo) receber(ev.data); });
+} else {
+  const fonte = new EventSource("/eventos");
+  fonte.onopen = () => { $("conexao").textContent = "Gestos ligados"; $("ponto").className = "ok"; };
+  fonte.onerror = () => { $("conexao").textContent = "Sem conexão com o modelo"; $("ponto").className = ""; };
+  fonte.onmessage = ev => receber(JSON.parse(ev.data));
+}
+addEventListener("keydown", e => {
+  if (EMBUTIDO && (e.key === "PageDown" || e.key === "PageUp")) { parent.postMessage({ navegar: e.key === "PageDown" ? 1 : -1 }, location.origin); return; }
+  if (e.key === "ArrowRight") executar("proxima");
+  else if (e.key === "ArrowLeft") executar("anterior");
+  else if (e.key === "ArrowUp") { e.preventDefault(); executar("volume_mais", e.repeat); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); executar("volume_menos", e.repeat); }
+  else if (["1", "2", "4"].includes(e.key)) executar("pagina_" + e.key);
+  else if (e.key.toLowerCase() === "o") { registrarAtivacao("tecla"); abrirJanela(); }
+  else if (e.key.toLowerCase() === "m") executar("tamborilar");
+  else if (e.key.toLowerCase() === "e") executar("ajuda");
+  else if (e.key.toLowerCase() === "v") alternarVisual();
+  else if (e.key === " ") { e.preventDefault(); executar("alternar"); }
+  else if (e.key === "[" || e.key === "]") { HFOV = THREE.MathUtils.clamp(HFOV + (e.key === "]" ? 2 : -2), 30, 110); avisar("Campo de visão da câmera: " + HFOV + "°"); }
+});
+$("entrar").onclick = () => { $("entrar").style.display = "none"; iniciarSom(); tocar(); falar([NOMES_PAGINA[st.pagina], "Faça o sinal de OK para abrir a janela de comandos"]); };
+
+// ======================================================================
+// Laço: estrada andando, janela de comandos e mãos
+// ======================================================================
+let ultimo = performance.now(), ultimaTela = 0;
+function laco(agora) {
+  requestAnimationFrame(laco);
+  const dt = Math.min(0.05, (agora - ultimo) / 1000); ultimo = agora;
+  velocidade = 88 + Math.sin(agora / 5200) * 6;
+  const v = velocidade / 3.6;   // m/s
+  texEstrada.offset.y += v * dt / (1000 / 80);
+  for (const o of objetos) { o.position.z += v * dt; if (o.position.z > 6) o.position.z -= COMPRIMENTO; }
+  for (const q of periodicos) q.g.position.z = (q.g.position.z + v * dt) % q.periodo;
+  carroFrente.position.z = -38 + Math.sin(agora / 3000) * 4;
+  for (const c of contramao) { c.position.z += (v + 22) * dt; if (c.position.z > 12) c.position.z -= 420; }
+  // leve balanço da cabine
+  cabine.position.y = Math.sin(agora / 170) * 0.0015 + Math.sin(agora / 530) * 0.002;
+  camera.position.y = OLHO.y + cabine.position.y * 0.6;
+  volante.rotation.z = Math.sin(agora / 2400) * 0.03;
+  // ar-condicionado e janela de comandos
+  atualizarJanela();
+  matAr.emissive.setHex(st.clima.ligado ? (st.clima.temp <= 21 ? 0x1d5a8a : st.clima.temp >= 25 ? 0x8a3d1d : 0x2d4f66) : 0x000000);
+  if (MAOTESTE) aplicarTeste(); else analisarMaos();
+  if (agora - ultimaTela > 250) { ultimaTela = agora; desenharQuadro(); if (st.pagina === "musica" || st.chamada || st.menu) desenharCentral(); }
+  renderer.render(scene, camera);
+}
+atualizarLegenda(); carregarFaixas(); desenharQuadro();
+requestAnimationFrame(laco);
+// Na apresentação, o som liga sozinho quando o navegador deixa (sem som, a música começa no primeiro clique).
+if (EMBUTIDO) { $("entrar").style.display = "none"; try { iniciarSom(); if (ctx.state === "running") tocar(); } catch (e) {} addEventListener("pointerdown", () => { if (!st.tocando && faixas.length) tocar(); }, { once: true }); }
+</script>
+</body>
+</html>

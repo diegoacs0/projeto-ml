@@ -1,0 +1,19 @@
+/data/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+*.rar
+*.npz
+~$*.pptx
+resultados/**/*.pt
+
+# Estado de otimizador dos treinos curtos de arquitetura: não serve para retomar nada útil e pesa demais.
+resultados/jester/arq_*/ultimo.pt
+
+# Gerados por demo/testar_webcam.py --resumo a partir das pastas de cada sessao
+resultados/webcam/resumo_geral.json
+resultados/webcam/todas_tentativas.csv
+
+# Ponto de retomada do treino dos dedos (o modelo esta em final.pt)
+resultados/jester/cnn_3d_dedos/ultimo.pt
